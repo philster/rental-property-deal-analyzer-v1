@@ -1,8 +1,8 @@
-fastapi
-uvicorn
-httpx
-beautifulsoup4
-lxml
-python-dotenv
+fastapi==0.165.1
+uvicorn==0.55.0
+httpx==0.29.0
+beautifulsoup4==4.15.0
+lxml==6.2.1
+python-dotenv==1.2.4
 playwright==1.65.3
-curl_cffi
+curl_cffi==0.17.0
