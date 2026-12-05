@@ -1627,6 +1627,27 @@ async def _analyze_with_lmstudio(metrics: str, model_override: str | None = None
     return _strip_thinking(data["choices"][0]["message"]["content"])
 
 
+async def _analyze_with_openrouter(metrics: str, api_key: str, model_override: str | None = None) -> str:
+    """Call OpenRouter's OpenAI-compatible API."""
+    openrouter_model = model_override or os.getenv("OPENROUTER_MODEL")
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": openrouter_model,
+                "messages": [
+                    {"role": "system", "content": AI_SYSTEM_PROMPT},
+                    {"role": "user", "content": metrics},
+                ],
+            },
+        )
+    if resp.status_code != 200:
+        raise Exception(f"OpenRouter error: {resp.status_code} - {resp.text[:200]}")
+    data = resp.json()
+    return _strip_thinking(data["choices"][0]["message"]["content"])
+
+
 async def _analyze_with_anthropic(metrics: str, api_key: str, model_override: str | None = None) -> str:
     """Call Anthropic Claude API."""
     anthropic_model = model_override or "claude-sonnet-4-20250514"
@@ -1652,7 +1673,7 @@ async def _analyze_with_anthropic(metrics: str, api_key: str, model_override: st
 
 
 def _resolve_provider():
-    """Return (provider, api_key) based on env configuration."""
+    """Return (provider, anthropic_api_key) based on env configuration."""
     api_key = os.getenv("ANTHROPIC_API_KEY")
     provider = os.getenv("AI_PROVIDER", "auto").lower()
     return provider, api_key
@@ -1681,6 +1702,7 @@ async def analyze_ai(request: Request):
 
     # Determine AI provider
     provider, api_key = _resolve_provider()
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
 
     # LM Studio provider
     if provider == "lmstudio":
@@ -1693,7 +1715,20 @@ async def analyze_ai(request: Request):
                 status_code=502,
             )
 
-    # Auto mode: try lmstudio first, then ollama, then anthropic
+    # OpenRouter provider
+    if provider == "openrouter":
+        if not openrouter_key:
+            return JSONResponse(
+                {"error": "OPENROUTER_API_KEY is not set in .env."},
+                status_code=400,
+            )
+        try:
+            text = await _analyze_with_openrouter(metrics, openrouter_key, model_override=model)
+            return JSONResponse({"analysis": text, "provider": "openrouter"})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+
+    # Auto mode: try lmstudio first, then ollama, then openrouter, then anthropic
     if provider == "auto":
         # Try LM Studio
         lmstudio_url = os.getenv("LMSTUDIO_URL", "http://localhost:1234")
@@ -1709,23 +1744,31 @@ async def analyze_ai(request: Request):
         except Exception:
             pass
 
-    # Ollama provider (explicit or auto-detected)
-    if provider == "ollama" or (provider == "auto" and not api_key):
+    # Ollama provider (explicit, or auto-detected when no cloud provider is configured)
+    if provider == "ollama" or (provider == "auto" and not api_key and not openrouter_key):
         try:
             text = await _analyze_with_ollama(metrics, model_override=model)
             return JSONResponse({"analysis": text, "provider": "ollama"})
         except Exception as exc:
-            if api_key:
-                pass  # fall through to Anthropic
+            if api_key or openrouter_key:
+                pass  # fall through to a cloud provider
             else:
                 return JSONResponse(
                     {"error": f"Ollama is not running or model not available. Start Ollama with: ollama serve\nThen pull a model: ollama pull {os.getenv('OLLAMA_MODEL', 'llama3.2:3b')}\n\nError: {exc}"},
                     status_code=502,
                 )
 
+    # Auto mode: try OpenRouter before Anthropic
+    if provider == "auto" and openrouter_key:
+        try:
+            text = await _analyze_with_openrouter(metrics, openrouter_key, model_override=model)
+            return JSONResponse({"analysis": text, "provider": "openrouter"})
+        except Exception:
+            pass  # fall through to Anthropic
+
     if not api_key:
         return JSONResponse(
-            {"error": f"No AI provider configured. Either:\n1) Set ANTHROPIC_API_KEY in .env (paid)\n2) Run LM Studio locally (free): set AI_PROVIDER=lmstudio\n3) Run Ollama locally (free): ollama serve && ollama pull {os.getenv('OLLAMA_MODEL', 'llama3.2:3b')}"},
+            {"error": f"No AI provider configured. Either:\n1) Set ANTHROPIC_API_KEY in .env (paid)\n2) Set OPENROUTER_API_KEY in .env (free models available)\n3) Run LM Studio locally (free): set AI_PROVIDER=lmstudio\n4) Run Ollama locally (free): ollama serve && ollama pull {os.getenv('OLLAMA_MODEL', 'llama3.2:3b')}"},
             status_code=400,
         )
 
@@ -1810,6 +1853,19 @@ def _get_anthropic_models() -> dict | None:
     }
 
 
+def _get_openrouter_models() -> dict | None:
+    """Return the configured OpenRouter model if an API key is set."""
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        return None
+    model = os.getenv("OPENROUTER_MODEL")
+    return {
+        "provider": "openrouter",
+        "models": [{"id": model, "name": model}] if model else [],
+        "current": model,
+    }
+
+
 @app.get("/api/models")
 async def list_models():
     provider, api_key = _resolve_provider()
@@ -1826,18 +1882,28 @@ async def list_models():
             return JSONResponse(result)
         return JSONResponse({"error": "Ollama is not reachable."}, status_code=502)
 
+    if provider == "openrouter":
+        result = _get_openrouter_models()
+        if result:
+            return JSONResponse(result)
+        return JSONResponse({"error": "OPENROUTER_API_KEY is not set."}, status_code=400)
+
     if provider == "anthropic":
         result = _get_anthropic_models()
         if result:
             return JSONResponse(result)
         return JSONResponse({"error": "ANTHROPIC_API_KEY is not set."}, status_code=400)
 
-    # auto: try lmstudio -> ollama -> anthropic
+    # auto: try lmstudio -> ollama -> openrouter -> anthropic
     result = await _get_lmstudio_models()
     if result:
         return JSONResponse(result)
 
     result = await _get_ollama_models()
+    if result:
+        return JSONResponse(result)
+
+    result = _get_openrouter_models()
     if result:
         return JSONResponse(result)
 
@@ -1948,6 +2014,59 @@ async def _stream_ollama(metrics: str, model_override: str | None = None):
                 if not token:
                     if chunk.get("done"):
                         break
+                    continue
+
+                processed = _process_stream_token(token, buffer, in_think, found_header, pending)
+                buffer = processed["buffer"]
+                in_think = processed["in_think"]
+                found_header = processed["found_header"]
+                pending = processed["pending"]
+                if processed["output"]:
+                    yield f"data: {json.dumps({'token': processed['output'], 'done': False})}\n\n"
+    yield f"data: {json.dumps({'token': '', 'done': True})}\n\n"
+
+
+async def _stream_openrouter(metrics: str, api_key: str, model_override: str | None = None):
+    """Stream from OpenRouter's OpenAI-compatible API."""
+    openrouter_model = model_override or os.getenv("OPENROUTER_MODEL")
+
+    payload = {
+        "model": openrouter_model,
+        "messages": [
+            {"role": "system", "content": AI_SYSTEM_PROMPT},
+            {"role": "user", "content": metrics},
+        ],
+        "stream": True,
+    }
+
+    async with httpx.AsyncClient(timeout=300) as client:
+        async with client.stream(
+            "POST",
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+        ) as resp:
+            if resp.status_code != 200:
+                body = await resp.aread()
+                yield f"data: {json.dumps({'error': f'OpenRouter error: {resp.status_code} - {body[:200].decode()}'})}\n\n"
+                return
+            buffer = ""
+            in_think = False
+            found_header = False
+            pending = ""
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                data_str = line[6:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                delta = chunk.get("choices", [{}])[0].get("delta", {})
+                token = delta.get("content", "")
+                if not token:
                     continue
 
                 processed = _process_stream_token(token, buffer, in_think, found_header, pending)
@@ -2094,11 +2213,18 @@ async def analyze_ai_stream(request: Request):
         )
 
     provider, api_key = _resolve_provider()
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
 
     async def _pick_generator():
         # LM Studio explicit
         if provider == "lmstudio":
             return _stream_lmstudio(metrics, model_override=model)
+
+        # OpenRouter explicit
+        if provider == "openrouter":
+            if not openrouter_key:
+                return None
+            return _stream_openrouter(metrics, openrouter_key, model_override=model)
 
         # Auto: try lmstudio first
         if provider == "auto":
@@ -2111,9 +2237,13 @@ async def analyze_ai_stream(request: Request):
             except Exception:
                 pass
 
-        # Ollama explicit or auto fallback
-        if provider == "ollama" or (provider == "auto" and not api_key):
+        # Ollama explicit, or auto fallback when no cloud provider is configured
+        if provider == "ollama" or (provider == "auto" and not api_key and not openrouter_key):
             return _stream_ollama(metrics, model_override=model)
+
+        # Auto: try OpenRouter before Anthropic
+        if provider == "auto" and openrouter_key:
+            return _stream_openrouter(metrics, openrouter_key, model_override=model)
 
         # Anthropic
         if api_key:

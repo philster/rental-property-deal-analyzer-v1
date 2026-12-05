@@ -65,6 +65,7 @@ Choose your AI provider:
 | **LM Studio** + qwen3.5-4b | ~30s | Excellent | Free | [Download LM Studio](https://lmstudio.ai) + load model |
 | **LM Studio** + liquid/lfm2.5-1.2b | ~6s | Good | Free | [Download LM Studio](https://lmstudio.ai) + load model |
 | **Ollama** + llama3.2:3b | ~7s | Good | Free | `ollama pull llama3.2:3b` |
+| **OpenRouter** (free models) | varies | Good–Excellent | Free | Set `OPENROUTER_API_KEY` in `.env` |
 | **Anthropic Claude** | ~5s | Excellent | ~$0.01/query | Set `ANTHROPIC_API_KEY` in `.env` |
 
 **LM Studio** (recommended for GPU acceleration — works with AMD + NVIDIA via Vulkan):
@@ -76,6 +77,13 @@ AI_PROVIDER=lmstudio
 ```bash
 AI_PROVIDER=ollama
 OLLAMA_MODEL=llama3.2:3b
+```
+
+**OpenRouter** (free, cloud — no local GPU/server needed; pick a model from the [free model list](https://openrouter.ai/models?max_price=0)):
+```bash
+AI_PROVIDER=openrouter
+OPENROUTER_API_KEY=sk-or-your-key-here
+OPENROUTER_MODEL=google/gemma-4-31b-it:free
 ```
 
 **Anthropic Claude** (paid, highest quality):
@@ -96,11 +104,13 @@ Opens automatically at **http://localhost:8000**. No build step required.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AI_PROVIDER` | `auto` | `auto`, `lmstudio`, `ollama`, or `anthropic` |
+| `AI_PROVIDER` | `auto` | `auto`, `lmstudio`, `ollama`, `openrouter`, or `anthropic` |
 | `LMSTUDIO_URL` | `http://localhost:1234` | LM Studio server URL |
 | `LMSTUDIO_MODEL` | _(auto)_ | Model ID from LM Studio |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server URL |
 | `OLLAMA_MODEL` | `llama3.2:3b` | Any Ollama model name |
+| `OPENROUTER_API_KEY` | — | Required for OpenRouter provider |
+| `OPENROUTER_MODEL` | — | Model ID from [openrouter.ai/models](https://openrouter.ai/models) (required for OpenRouter provider) |
 | `ANTHROPIC_API_KEY` | — | Required for Anthropic provider |
 
 ## How It Works
