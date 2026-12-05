@@ -6,3 +6,4 @@ lxml==6.2.1
 python-dotenv==1.2.4
 playwright==1.65.3
 curl_cffi==0.17.0
+gunicorn==27.0.1

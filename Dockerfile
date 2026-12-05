@@ -20,4 +20,4 @@ COPY examples/ examples/
 ENV PORT=8000
 EXPOSE 8000
 
-CMD ["python", "-c", "import uvicorn; uvicorn.run('app:app', host='0.0.0.0', port=8000)"]
+CMD gunicorn app:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 2 --timeout 120 --max-requests 200
