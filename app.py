@@ -1,4 +1,4 @@
-import os, json, re, webbrowser, threading, time, asyncio
+import os, json, re, webbrowser, threading, time, asyncio, logging
 from pathlib import Path
 from urllib.parse import urlparse
 from collections import defaultdict
@@ -7,11 +7,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.responses import StreamingResponse
 import httpx
+from curl_cffi import requests as curl_requests
 from bs4 import BeautifulSoup
 import uvicorn
 
 load_dotenv()
 app = FastAPI()
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +476,14 @@ async def _fetch_with_playwright(url: str) -> str:
     return html
 
 
+LISTING_PAGE_MARKERS = ("application/ld+json", "__NEXT_DATA__", 'property="og:title"')
+
+
+def _looks_like_listing_page(html_text: str) -> bool:
+    """True if the HTML carries listing data rather than a WAF/bot-challenge stub."""
+    return any(marker in html_text for marker in LISTING_PAGE_MARKERS)
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -497,6 +507,33 @@ def _detect_source(hostname: str) -> str:
     if hostname and hostname.endswith("zillow.com"):
         return "zillow"
     return "unknown"
+
+
+def _redfin_property_type(soup) -> str | None:
+    """Read the 'Property Type' key detail (e.g. 'Single-family')."""
+    for label in soup.select(".keyDetails-value .valueType"):
+        if label.get_text(strip=True) == "Property Type":
+            value = label.find_previous_sibling("span", class_="valueText")
+            if value:
+                return value.get_text(strip=True) or None
+    return None
+
+
+def _redfin_tax_history(soup) -> list[dict]:
+    """Parse the tax history table into [{year, amount}], newest first."""
+    history = []
+    for row in soup.select(".TaxHistoryTable .BasicTable__row"):
+        year_cell = row.select_one(".BasicTable__col.year")
+        tax_cell = row.select_one(".BasicTable__col.propertyTax")
+        if not (year_cell and tax_cell):
+            continue
+        # Cell text is like "$13,414 (+164.2%)"; the amount precedes the delta.
+        amount_match = re.search(r"\$([\d,]+)", tax_cell.get_text(" ", strip=True))
+        year_text = year_cell.get_text(strip=True)
+        if amount_match and year_text.isdigit():
+            history.append({"year": int(year_text),
+                            "amount": int(amount_match.group(1).replace(",", ""))})
+    return history
 
 
 def _extract_redfin(soup) -> dict | None:
@@ -598,6 +635,12 @@ def _extract_redfin(soup) -> dict | None:
                             result["sqft"] = me_floor.get("value")
                         elif isinstance(me_floor, (int, float)):
                             result["sqft"] = int(me_floor)
+
+    # Rendered DOM: property type and the "Sale and tax history" table
+    result["propertyType"] = _redfin_property_type(soup)
+    result["taxHistory"] = _redfin_tax_history(soup)
+    if result["taxHistory"]:
+        result["annualTax"] = result["taxHistory"][0]["amount"]
 
     # 2) Fallback: parse from meta tags
     if not result["address"]:
@@ -1422,30 +1465,41 @@ async def scrape_property(request: Request):
             status_code=400,
         )
 
-    # --- Fetch page (try httpx first, fallback to Playwright) ---
+    # --- Fetch page (try Chrome-impersonating HTTP client first, fallback to Playwright) ---
     html_text = None
     site_label = "Redfin" if source == "redfin" else "Zillow"
 
-    # Attempt 1: httpx (fast, but Zillow often blocks this)
+    # Attempt 1: curl_cffi with a Chrome TLS fingerprint (fast; passes Zillow's
+    # PerimeterX, which blocks plain httpx and headless Chromium)
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
-            resp = await client.get(url, headers=HEADERS)
-        if resp.status_code < 400 and "captcha" not in resp.text[:2000].lower():
-            # Check for bot-block pages (Zillow returns 200 with "Access denied")
-            if "access to this page has been denied" not in resp.text[:3000].lower():
-                html_text = resp.text
-    except httpx.RequestError:
-        pass
+        async with curl_requests.AsyncSession(impersonate="chrome") as session:
+            resp = await session.get(url, timeout=20)
+        # Redfin's AWS WAF answers 202 with a JS challenge stub, so require 200
+        # and real listing markup before skipping the browser fallback.
+        if (resp.status_code == 200
+                and "captcha" not in resp.text[:2000].lower()
+                and "access to this page has been denied" not in resp.text[:3000].lower()
+                and _looks_like_listing_page(resp.text)):
+            html_text = resp.text
+        else:
+            logger.info("curl_cffi fetch of %s rejected (status %s); falling back to Playwright",
+                        url, resp.status_code)
+    except curl_requests.exceptions.RequestException:
+        logger.warning("curl_cffi fetch of %s failed; falling back to Playwright", url, exc_info=True)
 
     # Attempt 2: Playwright headless browser
     if html_text is None:
         try:
             html_text = await _fetch_with_playwright(url)
             # Check for bot block even in Playwright response
-            if html_text and "access to this page has been denied" in html_text[:3000].lower():
+            if html_text and (
+                "access to this page has been denied" in html_text[:3000].lower()
+                or not _looks_like_listing_page(html_text)
+            ):
+                logger.warning("Playwright returned a non-listing page for %s", url)
                 html_text = None
         except Exception:
-            pass
+            logger.exception("Playwright fetch of %s failed", url)
 
     if not html_text:
         return JSONResponse(

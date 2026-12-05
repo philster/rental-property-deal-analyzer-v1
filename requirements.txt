@@ -4,4 +4,5 @@ httpx
 beautifulsoup4
 lxml
 python-dotenv
-playwright
+playwright==1.65.3
+curl_cffi
