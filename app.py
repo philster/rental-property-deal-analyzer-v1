@@ -484,6 +484,18 @@ def _looks_like_listing_page(html_text: str) -> bool:
     return any(marker in html_text for marker in LISTING_PAGE_MARKERS)
 
 
+_EMPTY_GIS_HOMES = re.compile(r'\\?"homes\\?"\s*:\s*\[\s*\]')
+
+
+def _is_zero_results_page(html_text: str) -> bool:
+    """True if Redfin rendered a valid search page that matched no homes."""
+    return (
+        "No results found" in html_text
+        or "ZeroResultsText" in html_text
+        or bool(_EMPTY_GIS_HOMES.search(html_text))
+    )
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -1008,8 +1020,9 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
             html_text = await page.content()
             page_title = await page.title()
             await browser.close()
-            if "No results found" in html_text or "0 homes" in html_text:
-                return {"listings": [], "total": 0}
+            if _is_zero_results_page(html_text):
+                logger.info("Redfin search for %r matched zero homes (url=%s)", location, final_url)
+                return {"listings": [], "total": 0, "location_label": _location_label(page_title, location)}
             if not _looks_like_listing_page(html_text):
                 logger.warning(
                     "Redfin search for %r returned a non-listing page (title=%r, url=%s, %d bytes): %.300s",
@@ -1133,11 +1146,11 @@ async def smart_search(request: Request):
     user_max_results = body.get("max_results") or 50
 
     # Step 1+2: Fetch rental data AND for-sale listings IN PARALLEL
-    # Use a generous max price for the initial search; we'll filter down
-    # once we know the smart price cap from rental data.
+    # No max_price here: the smart cap depends on rent data and can exceed any
+    # fixed value in expensive markets. Sorting by price ascending keeps the
+    # cheapest listings first, so post-filtering by the smart cap loses nothing.
     initial_filters = {
         "min_price": min_price,
-        "max_price": 750000,  # generous cap; will narrow after rent data
         "min_beds": user_min_beds,
         "property_type": user_property_type or "house",
         "max_results": min(user_max_results + 20, 80),
@@ -1206,14 +1219,19 @@ async def smart_search(request: Request):
         )
 
     listings = listings_result.get("listings", [])
+    if not listings:
+        return JSONResponse(
+            {"error": "No for-sale listings match these filters in this area. Try fewer bedrooms or a different property type."},
+            status_code=404,
+        )
 
-    # Filter by smart max price (initial search used generous $500K cap)
+    # Filter by smart max price (initial search is uncapped, sorted by price ascending)
     if smart_max_price and listings:
         listings = [l for l in listings if l.get("price", 0) <= smart_max_price]
 
     if not listings:
         return JSONResponse(
-            {"error": "No for-sale listings found. Try a different location."},
+            {"error": f"No for-sale listings under the estimated price cap of ${smart_max_price:,} (based on local rents). Try a different location or property type."},
             status_code=404,
         )
 
