@@ -448,7 +448,7 @@ async def _fetch_with_playwright(url: str) -> str:
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            args=_CHROMIUM_ARGS,
         )
         context = await browser.new_context(
             user_agent=HEADERS["User-Agent"],
@@ -718,8 +718,27 @@ def _extract_redfin(soup) -> dict | None:
 # Neighborhood Search — Redfin search page scraping
 # ---------------------------------------------------------------------------
 
-# Global semaphore: max 3 concurrent Playwright browsers for search
-_search_semaphore = asyncio.Semaphore(3)
+# Render's free tier has 512MB RAM; two concurrent Chromium instances OOM-kill
+# the worker (surfacing as a 502 from the proxy), so cloud runs one at a time.
+_search_semaphore = asyncio.Semaphore(1 if IS_CLOUD else 3)
+
+_CHROMIUM_ARGS = [
+    "--disable-blink-features=AutomationControlled",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+]
+
+_BLOCKED_RESOURCE_TYPES = {"image", "font", "media"}
+
+
+async def _block_heavy_resources(context) -> None:
+    """Skip downloading images/fonts/media; scrapers only read img src URLs."""
+    await context.route(
+        "**/*",
+        lambda route: route.abort()
+        if route.request.resource_type in _BLOCKED_RESOURCE_TYPES
+        else route.continue_(),
+    )
 
 _REDFIN_SEARCH_JS = """
 () => {
@@ -934,7 +953,7 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
     async with _search_semaphore, async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            args=_CHROMIUM_ARGS,
         )
         context = await browser.new_context(
             user_agent=HEADERS["User-Agent"],
@@ -942,6 +961,7 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
             locale="en-US",
             timezone_id="America/New_York",
         )
+        await _block_heavy_resources(context)
         page = await context.new_page()
         await page.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
@@ -1379,7 +1399,7 @@ async def _search_redfin_rentals(location: str, beds: int | None = None) -> dict
     async with _search_semaphore, async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            args=_CHROMIUM_ARGS,
         )
         context = await browser.new_context(
             user_agent=HEADERS["User-Agent"],
@@ -1387,6 +1407,7 @@ async def _search_redfin_rentals(location: str, beds: int | None = None) -> dict
             locale="en-US",
             timezone_id="America/New_York",
         )
+        await _block_heavy_resources(context)
         page = await context.new_page()
         await page.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
