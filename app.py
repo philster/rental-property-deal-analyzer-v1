@@ -931,9 +931,18 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
         except Exception:
             # No listings found or page didn't load cards
             html_text = await page.content()
+            page_title = await page.title()
             await browser.close()
             if "No results found" in html_text or "0 homes" in html_text:
                 return {"listings": [], "total": 0}
+            if not _looks_like_listing_page(html_text):
+                logger.warning(
+                    "Redfin search for %r returned a non-listing page (title=%r, url=%s, %d bytes): %.300s",
+                    location, page_title, final_url, len(html_text), html_text,
+                )
+                return {"error": "Redfin blocked this request (likely bot protection on the server's IP). Try again later or run the app locally."}
+            logger.warning("Redfin search for %r loaded but no listing cards matched (title=%r, url=%s)",
+                           location, page_title, final_url)
             return {"error": "No listings found. Try adjusting your filters or searching a different area."}
 
         await page.wait_for_timeout(2000)
