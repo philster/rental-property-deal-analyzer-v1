@@ -830,6 +830,61 @@ _REDFIN_SEARCH_JS = """
 """
 
 
+def _parse_redfin_search_html(html_text: str) -> list[dict]:
+    """Extract listings from Redfin's server-rendered search HTML.
+
+    Works on the raw markup, so it doesn't depend on client-side hydration.
+    """
+    soup = BeautifulSoup(html_text, "lxml")
+    listings = []
+    seen = set()
+
+    def first_int(text: str | None) -> int | None:
+        match = re.search(r"\d[\d,]*", text or "")
+        return int(match.group().replace(",", "")) if match else None
+
+    def first_float(text: str | None) -> float | None:
+        match = re.search(r"\d+(?:\.\d+)?", text or "")
+        return float(match.group()) if match else None
+
+    def stat_text(card, kind: str) -> str | None:
+        el = card.select_one(f".bp-Homecard__Stats--{kind}")
+        return el.get_text(" ", strip=True) if el else None
+
+    for card in soup.select(".bp-Homecard"):
+        address_el = card.select_one("a.bp-Homecard__Address")
+        href = address_el.get("href") if address_el else None
+        if not href or "/home/" not in href:
+            continue
+        url = href if href.startswith("http") else f"https://www.redfin.com{href}"
+        if url in seen:
+            continue
+        seen.add(url)
+
+        price_el = card.select_one(".bp-Homecard__Price--value, .bp-Homecard__Price")
+        sqft_text = stat_text(card, "sqft")
+        image_el = card.select_one("img[src]")
+        listings.append({
+            "address": address_el.get_text(" ", strip=True),
+            "price": first_int(price_el.get_text() if price_el else None),
+            "beds": first_int(stat_text(card, "beds")),
+            "baths": first_float(stat_text(card, "baths")),
+            "sqft": first_int(sqft_text),
+            "listingUrl": url,
+            "imageUrl": image_el["src"] if image_el else None,
+        })
+    return listings
+
+
+def _location_label(page_title: str, location: str) -> str:
+    """Derive a display label from a Redfin page title."""
+    # "78701, TX Real Estate & Homes for Sale | Redfin"
+    # "Memphis, TN Homes for Sale & Real Estate | Redfin"
+    label = re.sub(r"\s*\|.*$", "", page_title or "")
+    label = re.sub(r"\s*(Real Estate|Homes for Sale|Houses for Sale|&).*$", "", label).strip()
+    return label or location
+
+
 def _build_redfin_filter_path(filters: dict) -> str:
     """Build Redfin filter path segments from filters dict."""
     filter_parts = []
@@ -941,8 +996,17 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
                     location, page_title, final_url, len(html_text), html_text,
                 )
                 return {"error": "Redfin blocked this request (likely bot protection on the server's IP). Try again later or run the app locally."}
-            logger.warning("Redfin search for %r loaded but no listing cards matched (title=%r, url=%s)",
-                           location, page_title, final_url)
+            listings = [l for l in _parse_redfin_search_html(html_text) if l.get("price")][:max_results]
+            if listings:
+                logger.info("Redfin search for %r: DOM wait timed out, parsed %d listings from HTML",
+                            location, len(listings))
+                return {
+                    "listings": listings,
+                    "total": len(listings),
+                    "location_label": _location_label(page_title, location),
+                }
+            logger.warning("Redfin search for %r loaded but no listing cards matched (title=%r, url=%s, %d bytes)",
+                           location, page_title, final_url, len(html_text))
             return {"error": "No listings found. Try adjusting your filters or searching a different area."}
 
         await page.wait_for_timeout(2000)
@@ -973,15 +1037,7 @@ async def _search_redfin_page(location: str, filters: dict) -> dict:
         """)
 
         # Extract location label from page title
-        title = await page.title()
-        label = location
-        if title:
-            # "78701, TX Real Estate & Homes for Sale | Redfin"
-            # "Memphis, TN Homes for Sale & Real Estate | Redfin"
-            label = re.sub(r"\s*\|.*$", "", title)
-            label = re.sub(r"\s*(Real Estate|Homes for Sale|Houses for Sale|&).*$", "", label).strip()
-            if not label:
-                label = location
+        label = _location_label(await page.title(), location)
 
         listings = await page.evaluate(_REDFIN_SEARCH_JS)
         await browser.close()
