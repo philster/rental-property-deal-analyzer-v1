@@ -489,12 +489,13 @@ def _looks_like_listing_page(html_text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 IS_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT"))
+SEARCH_ENABLED_IN_CLOUD = os.environ.get("ENABLE_CLOUD_SEARCH") == "1"
 
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_frontend():
     html = Path("index.html").read_text(encoding="utf-8")
-    if IS_CLOUD:
+    if IS_CLOUD and not SEARCH_ENABLED_IN_CLOUD:
         # Inject flag so frontend can disable scraping-dependent features
         html = html.replace("</head>", '<script>window.__CLOUD_DEMO__=true;</script></head>')
     return html
