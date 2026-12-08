@@ -3838,13 +3838,13 @@
           if (!line.startsWith('data: ')) continue;
           var payload = line.slice(6);
           if (payload === '[DONE]') continue;
-          try {
-            var evt = JSON.parse(payload);
-            if (evt.token) {
-              fullText += evt.token;
-              $('aiOutput').innerHTML = renderMarkdown(fullText);
-            }
-          } catch(e) {}
+          var evt;
+          try { evt = JSON.parse(payload); } catch(e) { continue; }
+          if (evt.error) throw new Error(evt.error);
+          if (evt.token) {
+            fullText += evt.token;
+            $('aiOutput').innerHTML = renderMarkdown(fullText);
+          }
         }
       }
 

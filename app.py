@@ -1973,6 +1973,8 @@ async def _stream_lmstudio(metrics: str, model_override: str | None = None):
                 pending = processed["pending"]
                 if processed["output"]:
                     yield f"data: {json.dumps({'token': processed['output'], 'done': False})}\n\n"
+    if pending:
+        yield f"data: {json.dumps({'token': pending, 'done': False})}\n\n"
     yield f"data: {json.dumps({'token': '', 'done': True})}\n\n"
 
 
@@ -2023,6 +2025,8 @@ async def _stream_ollama(metrics: str, model_override: str | None = None):
                 pending = processed["pending"]
                 if processed["output"]:
                     yield f"data: {json.dumps({'token': processed['output'], 'done': False})}\n\n"
+    if pending:
+        yield f"data: {json.dumps({'token': pending, 'done': False})}\n\n"
     yield f"data: {json.dumps({'token': '', 'done': True})}\n\n"
 
 
@@ -2076,6 +2080,8 @@ async def _stream_openrouter(metrics: str, api_key: str, model_override: str | N
                 pending = processed["pending"]
                 if processed["output"]:
                     yield f"data: {json.dumps({'token': processed['output'], 'done': False})}\n\n"
+    if pending:
+        yield f"data: {json.dumps({'token': pending, 'done': False})}\n\n"
     yield f"data: {json.dumps({'token': '', 'done': True})}\n\n"
 
 
