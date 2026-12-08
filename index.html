@@ -2240,7 +2240,7 @@
     $('searchBtnText').innerHTML = '<span class="spinner"></span> Searching...';
     $('searchResultsContainer').style.display = 'none';
     saveSearchFilters();
-    showSearchStatus('Searching listings...', false);
+    showSearchStatus('Searching listings... This can take up to 60 seconds.', false);
 
     try {
       var body = {
@@ -2554,7 +2554,7 @@
     $('smartBtnText').innerHTML = '<span class="spinner"></span> Searching &amp; estimating rents...';
     $('smartResultsContainer').style.display = 'none';
     $('smartRentInfo').style.display = 'none';
-    showSmartStatus('Searching rentals and for-sale listings in parallel... This takes 15–25 seconds.', false);
+    showSmartStatus('Searching rentals and for-sale listings... This can take up to 90 seconds.', false);
 
     try {
       var body = {
